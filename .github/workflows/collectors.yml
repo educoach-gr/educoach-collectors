@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: 'Collectors to run (comma separated: fek,diavgeia,browser). Empty = all.'
+        description: 'Collectors to run (comma separated: fek,diavgeia,browser,trends,observer). Empty = all.'
         required: false
         default: ''
       dry_run:
@@ -50,12 +50,37 @@ jobs:
           pip install -r collectors/requirements.txt
           python -m playwright install --with-deps chromium
 
+      # The observer's exports: a sparse, blobless clone of one folder of the private data repository, read-only.
+      # Access: DATA_PIPELINE_TOKEN (a fine-grained token: that repository only, Contents read-only) or
+      # DATA_PIPELINE_KEY (a deploy key, if the organisation allows them). Without either the observer is left out.
+      - name: Fetch the observer's exports
+        env:
+          TOKEN: ${{ secrets.DATA_PIPELINE_TOKEN }}
+          KEY: ${{ secrets.DATA_PIPELINE_KEY }}
+        run: |
+          repo=educoach-gr/educoach-data-pipeline
+          if [ -n "$TOKEN" ]; then
+            url="https://x-access-token:${TOKEN}@github.com/${repo}.git"
+          elif [ -n "$KEY" ]; then
+            install -m 700 -d ~/.ssh && printf '%s\n' "$KEY" > ~/.ssh/data_pipeline && chmod 600 ~/.ssh/data_pipeline
+            export GIT_SSH_COMMAND="ssh -i ~/.ssh/data_pipeline -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+            url="git@github.com:${repo}.git"
+          else
+            echo "no DATA_PIPELINE_TOKEN nor DATA_PIPELINE_KEY: the observer collector is skipped"; exit 0
+          fi
+          git clone -q --depth 1 --filter=blob:none --sparse "$url" "$RUNNER_TEMP/dp"
+          git -C "$RUNNER_TEMP/dp" sparse-checkout set data/exports/announcements data/exports/highlights
+          git -C "$RUNNER_TEMP/dp" remote remove origin
+          rm -f ~/.ssh/data_pipeline
+          echo "OBSERVER_EXPORTS=$RUNNER_TEMP/dp/data/exports" >> "$GITHUB_ENV"
+
       - name: Run collectors
         env:
           ONLY: ${{ github.event.inputs.only }}
           DRY_RUN: ${{ github.event.inputs.dry_run }}
         run: |
           args=()
+          if [ -z "$ONLY" ] && [ -z "$OBSERVER_EXPORTS" ]; then ONLY=fek,diavgeia,browser,trends; fi
           if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
           if [ "$DRY_RUN" = "true" ]; then args+=(--dry-run); fi
           python -m collectors.run "${args[@]}"
